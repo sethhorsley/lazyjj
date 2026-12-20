@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
@@ -19,14 +21,16 @@ const (
 )
 
 var (
-	titles = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
-	hints  = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
-	global = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: command log  q: quit"
+	titles  = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
+	hints   = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
+	global  = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: log  [/]: log tab  q: quit"
+	logTabs = []string{"All", "Commands", "Op log"}
 	// lazygit's default theme: green bold active border, terminal-default
 	// inactive borders, blue options bar.
 	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
 	inactive = lipgloss.NewStyle()
 	optStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("4"))
+	opStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
 	selFocus = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15"))
 	selBlur  = lipgloss.NewStyle().Background(lipgloss.Color("236"))
 	wcStyle  = lipgloss.NewStyle().Background(lipgloss.Color("22")).Foreground(lipgloss.Color("15"))
@@ -40,6 +44,7 @@ type refreshMsg struct {
 	bookmarks []Bookmark
 	graph     []string
 	changes   []Change
+	ops       []Op
 	// changeFiles holds the file lists of expanded changes.
 	changeFiles map[string][]File
 	err         error
@@ -51,8 +56,20 @@ type filesMsg struct {
 }
 type previewMsg struct{ key, text string }
 type doneMsg struct {
+	at   time.Time // when the command started
 	args []string
 	err  error
+}
+
+const (
+	tabAll = iota
+	tabCmds
+	tabOps
+)
+
+type logEntry struct {
+	at    time.Time
+	lines []string
 }
 
 // item is a selectable line in the Changes panel: a change (file == -1) or
@@ -80,7 +97,11 @@ type model struct {
 	scroll              int
 	status              string
 
-	cmdLog  []string // commands run from actions, oldest first
+	// The log panel: commands run from actions, and jj's op log (which also
+	// has operations from outside lazyjj), both oldest first.
+	cmdLog  []logEntry
+	ops     []Op
+	logTab  int // index into logTabs
 	hideLog bool
 
 	// prompt: text input; confirm: y/n. Both run pending on accept.
@@ -148,6 +169,12 @@ func load() refreshMsg {
 	}
 	out, err = jj("log", "--color=always", "-T", logTemplate)
 	r.graph, r.changes = parseLog(out)
+	if err != nil {
+		r.err = err
+		return r
+	}
+	out, err = jj("op", "log", "--no-graph", "-n", "100", "-T", opTemplate)
+	r.ops = parseOps(out)
 	r.err = err
 	return r
 }
@@ -155,8 +182,9 @@ func load() refreshMsg {
 // run executes a mutating jj command, then the model refreshes.
 func run(args ...string) tea.Cmd {
 	return func() tea.Msg {
+		at := time.Now()
 		_, err := jj(args...)
-		return doneMsg{args, err}
+		return doneMsg{at, args, err}
 	}
 }
 
@@ -231,6 +259,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = msg.err.Error()
 		}
 		m.files, m.bookmarks, m.graph, m.changes, m.changeFiles = msg.files, msg.bookmarks, msg.graph, msg.changes, msg.changeFiles
+		m.ops = msg.ops
 		m.rebuild()
 		for p := range m.cursor {
 			m.cursor[p] = max(0, min(m.cursor[p], m.listLen(p)-1))
@@ -255,11 +284,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.preview = msg.text
 		}
 	case doneMsg:
-		m.cmdLog = append(m.cmdLog, active.Render("jj "+shellJoin(msg.args)))
+		e := logEntry{msg.at, []string{"jj " + shellJoin(msg.args)}}
 		if msg.err != nil {
 			m.status = msg.err.Error()
-			m.cmdLog = append(m.cmdLog, errStyle.Render("  "+strings.ReplaceAll(msg.err.Error(), "\n", "\n  ")))
+			for _, l := range lines(msg.err.Error()) {
+				e.lines = append(e.lines, errStyle.Render("  "+l))
+			}
 		}
+		m.cmdLog = append(m.cmdLog, e)
 		m.cmdLog = m.cmdLog[max(0, len(m.cmdLog)-200):]
 		return m, m.refresh()
 	case tea.MouseMsg:
@@ -305,6 +337,10 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "@":
 		m.hideLog = !m.hideLog
+	case "]":
+		m.logTab = (m.logTab + 1) % len(logTabs)
+	case "[":
+		m.logTab = (m.logTab + len(logTabs) - 1) % len(logTabs)
 	case "tab", "l", "right":
 		m.focus = (m.focus + 1) % nPanels
 	case "shift+tab", "h", "left":
@@ -442,13 +478,9 @@ func (m model) View() string {
 	}
 	right := box("Preview", main, min(m.scroll, max(0, len(main)-1)), m.w-leftW, body-logH, false)
 	if logH > 0 {
-		log := m.cmdLog
-		if len(log) == 0 {
-			log = []string{dimStyle.Render("commands lazyjj runs show here")}
-		}
-		// error entries can span lines; show the newest lines that fit
-		log = lines(strings.Join(log, "\n"))
-		right = append(right, box("Command log", log, max(0, len(log)-(logH-2)), m.w-leftW, logH, false)...)
+		// newest at the bottom, so start where the last lines fit
+		log := m.logLines()
+		right = append(right, box(m.logTitle(), log, max(0, len(log)-(logH-2)), m.w-leftW, logH, false)...)
 	}
 
 	var b strings.Builder
@@ -457,6 +489,59 @@ func (m model) View() string {
 	}
 	b.WriteString(m.footer())
 	return b.String()
+}
+
+// logTitle is the log panel's tab bar, the current tab highlighted like a
+// focused lazygit tab.
+func (m model) logTitle() string {
+	tabs := make([]string, len(logTabs))
+	for i, t := range logTabs {
+		tabs[i] = t
+		if i == m.logTab {
+			tabs[i] = active.Render(t)
+		}
+	}
+	return strings.Join(tabs, " - ")
+}
+
+// logLines renders the current log tab, oldest first. The All tab merges
+// commands and ops by time and tags each with where it came from.
+func (m model) logLines() []string {
+	type entry struct {
+		at    time.Time
+		tag   string
+		lines []string
+	}
+	var es []entry
+	if m.logTab != tabOps {
+		for _, c := range m.cmdLog {
+			es = append(es, entry{c.at, active.Render("cmd"), c.lines})
+		}
+	}
+	if m.logTab != tabCmds {
+		for _, o := range m.ops {
+			es = append(es, entry{o.At, opStyle.Render("op "), []string{opStyle.Render(o.ID) + " " + o.Desc + " " + dimStyle.Render(o.Ago)}})
+		}
+	}
+	// stable: a command and the op it made can share a timestamp; command first
+	sort.SliceStable(es, func(i, j int) bool { return es[i].at.Before(es[j].at) })
+	var out []string
+	for _, e := range es {
+		for i, l := range e.lines {
+			if m.logTab == tabAll {
+				if i == 0 {
+					l = e.tag + " " + l
+				} else {
+					l = "    " + l
+				}
+			}
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{dimStyle.Render("commands lazyjj runs show here")}
+	}
+	return out
 }
 
 func (m model) footer() string {

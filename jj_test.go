@@ -11,6 +11,10 @@ func TestParse(t *testing.T) {
 	if got := continuation("@ │  "); got != "│ │  " {
 		t.Fatalf("continuation: %q", got)
 	}
+	ops := parseOps("bbb\x1f1797794138.422\x1f2 minutes ago\x1fundo\naaa\x1f1797794124.741\x1f3 minutes ago\x1fedit commit x\n")
+	if len(ops) != 2 || ops[0].ID != "aaa" || ops[1].Desc != "undo" || ops[0].At.UnixMilli() != 1797794124741 {
+		t.Fatalf("parseOps: %+v", ops)
+	}
 	fs := parseSummary("M a b.go\nA c.go\n")
 	if len(fs) != 2 || fs[0].Path != "a b.go" || fs[1].Status != "A" {
 		t.Fatalf("parseSummary: %+v", fs)

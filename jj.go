@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -33,6 +36,30 @@ const sep = "\x1f"
 const logTemplate = `"\x1f" ++ if(current_working_copy, "@") ++ "\x1e" ++ change_id.shortest(8) ++ "\x1e" ++ description.first_line() ++ "\x1f" ++ ` +
 	`separate(" ", change_id.shortest(8), local_bookmarks, if(conflict, label("conflict", "conflict")), ` +
 	`if(empty, label("empty", "(empty)")), if(description, description.first_line(), label("description placeholder", "(no description)")))`
+
+// Op is one entry of `jj op log`.
+type Op struct {
+	At            time.Time
+	ID, Ago, Desc string
+}
+
+const opTemplate = `self.id().short(8) ++ "\x1f" ++ self.time().end().format("%s%.3f") ++ "\x1f" ++ ` +
+	`self.time().end().ago() ++ "\x1f" ++ self.description().first_line() ++ "\n"`
+
+// parseOps parses opTemplate output (newest first) into ops, oldest first.
+func parseOps(s string) []Op {
+	var ops []Op
+	for _, line := range lines(s) {
+		f := strings.Split(line, sep)
+		if len(f) < 4 {
+			continue
+		}
+		secs, _ := strconv.ParseFloat(f[1], 64)
+		ops = append(ops, Op{At: time.UnixMilli(int64(secs * 1000)), ID: f[0], Ago: f[2], Desc: f[3]})
+	}
+	slices.Reverse(ops)
+	return ops
+}
 
 const bookmarkTemplate = `if(remote, "", name ++ "\x1f" ++ if(normal_target, normal_target.change_id().shortest(8), "conflict") ++ "\n")`
 
