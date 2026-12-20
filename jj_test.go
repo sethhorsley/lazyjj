@@ -22,6 +22,16 @@ func TestParse(t *testing.T) {
 	if got := shellJoin([]string{"describe", "-m", "it's done", `file:"a b"`}); got != `describe -m 'it'\''s done' 'file:"a b"'` {
 		t.Fatalf("shellJoin: %s", got)
 	}
+	for _, c := range []struct{ total, off, h, top, end int }{
+		{5, 0, 10, 0, 0},       // fits: no thumb
+		{20, 0, 10, 0, 5},      // top
+		{20, 10, 10, 5, 10},    // bottom
+		{1000, 990, 10, 9, 10}, // thumb never smaller than 1
+	} {
+		if top, end := scrollThumb(c.total, c.off, c.h); top != c.top || end != c.end {
+			t.Fatalf("scrollThumb(%d,%d,%d) = %d,%d", c.total, c.off, c.h, top, end)
+		}
+	}
 	if got := quote(`a"b`); got != `"a\"b"` {
 		t.Fatalf("quote: %s", got)
 	}

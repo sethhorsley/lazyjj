@@ -19,9 +19,9 @@ const (
 )
 
 var (
-	titles   = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
-	hints    = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
-	global   = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: command log  q: quit"
+	titles = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
+	hints  = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
+	global = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: command log  q: quit"
 	// lazygit's default theme: green bold active border, terminal-default
 	// inactive borders, blue options bar.
 	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
@@ -432,15 +432,15 @@ func (m model) View() string {
 
 	var left []string
 	for p := 0; p < nPanels; p++ {
-		left = append(left, box(titles[p], m.rows(p, leftW-2, hs[p]-2), leftW, hs[p], p == m.focus)...)
+		rows, off := m.rows(p, leftW-2, hs[p]-2)
+		left = append(left, box(titles[p], rows, off, leftW, hs[p], p == m.focus)...)
 	}
 	main := lines(m.preview)
-	main = main[min(m.scroll, max(0, len(main)-1)):]
 	logH := 0
 	if !m.hideLog {
 		logH = min(8, body/3)
 	}
-	right := box("Preview", main, m.w-leftW, body-logH, false)
+	right := box("Preview", main, min(m.scroll, max(0, len(main)-1)), m.w-leftW, body-logH, false)
 	if logH > 0 {
 		log := m.cmdLog
 		if len(log) == 0 {
@@ -448,7 +448,7 @@ func (m model) View() string {
 		}
 		// error entries can span lines; show the newest lines that fit
 		log = lines(strings.Join(log, "\n"))
-		right = append(right, box("Command log", log[max(0, len(log)-(logH-2)):], m.w-leftW, logH, false)...)
+		right = append(right, box("Command log", log, max(0, len(log)-(logH-2)), m.w-leftW, logH, false)...)
 	}
 
 	var b strings.Builder
@@ -472,7 +472,9 @@ func (m model) footer() string {
 }
 
 // rows renders panel p's list, scrolled so the cursor stays visible.
-func (m model) rows(p, w, h int) []string {
+// rows renders panel p's whole list and the offset that keeps the cursor
+// visible in h lines.
+func (m model) rows(p, w, h int) ([]string, int) {
 	var rs []string
 	switch p {
 	case pFiles:
@@ -501,15 +503,15 @@ func (m model) rows(p, w, h int) []string {
 	}
 	off := max(0, cur-h+1)
 	var out []string
-	for i, line := range rs[min(off, len(rs)):] {
+	for i, line := range rs {
 		line = ansi.Truncate(line, w, "…")
 		var style *lipgloss.Style
 		switch {
-		case i+off == cur && p == m.focus:
+		case i == cur && p == m.focus:
 			style = &selFocus
-		case i+off == wcRow:
+		case i == wcRow:
 			style = &wcStyle
-		case i+off == cur:
+		case i == cur:
 			style = &selBlur
 		}
 		if style != nil {
@@ -518,11 +520,13 @@ func (m model) rows(p, w, h int) []string {
 		}
 		out = append(out, line)
 	}
-	return out
+	return out, off
 }
 
-// box draws a bordered panel of exactly h lines, each w cells wide.
-func box(title string, content []string, w, h int, focused bool) []string {
+// box draws a bordered panel of exactly h lines, each w cells wide, showing
+// content from line off. When content overflows, the right border shows a
+// scroll thumb, like lazygit.
+func box(title string, content []string, off, w, h int, focused bool) []string {
 	st := inactive
 	if focused {
 		st = active
@@ -531,12 +535,18 @@ func box(title string, content []string, w, h int, focused bool) []string {
 	top := "─ " + title + " "
 	top = ansi.Truncate(top, iw, "") + strings.Repeat("─", max(0, iw-ansi.StringWidth(top)))
 	out := []string{st.Render("╭" + top + "╮")}
-	for i := 0; i < h-2; i++ {
+	ih := h - 2
+	thumbTop, thumbEnd := scrollThumb(len(content), off, ih)
+	for i := 0; i < ih; i++ {
 		line := ""
-		if i < len(content) {
-			line = ansi.Truncate(strings.ReplaceAll(content[i], "\t", "    "), iw, "")
+		if off+i < len(content) {
+			line = ansi.Truncate(strings.ReplaceAll(content[off+i], "\t", "    "), iw, "")
 		}
-		out = append(out, st.Render("│")+padRight(line, iw)+st.Render("│"))
+		right := "│"
+		if i >= thumbTop && i < thumbEnd {
+			right = "▐"
+		}
+		out = append(out, st.Render("│")+padRight(line, iw)+st.Render(right))
 	}
 	return append(out, st.Render("╰"+strings.Repeat("─", iw)+"╯"))
 }
@@ -551,6 +561,17 @@ func shellJoin(args []string) string {
 		}
 	}
 	return strings.Join(out, " ")
+}
+
+// scrollThumb gives the rows [top, end) of a scrollbar thumb for total lines
+// viewed h at a time from off; empty when everything fits.
+func scrollThumb(total, off, h int) (top, end int) {
+	if total <= h || h <= 0 {
+		return 0, 0
+	}
+	size := max(1, h*h/total)
+	top = min(h-size, off*(h-size)/max(1, total-h))
+	return top, top + size
 }
 
 func padRight(s string, w int) string {
