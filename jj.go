@@ -12,8 +12,9 @@ import (
 
 // Change is one node of `jj log`; Row is its line in the graph.
 type Change struct {
-	ID, Desc string
-	Row      int
+	ID, Desc    string
+	Row         int
+	WorkingCopy bool
 }
 
 // File is one row of `jj diff --summary`.
@@ -24,9 +25,9 @@ type Bookmark struct{ Name, Target string }
 
 const sep = "\x1f"
 
-// logTemplate prefixes each node with a hidden "\x1f<id>\x1e<desc>\x1f" marker,
+// logTemplate prefixes each node with a hidden "\x1f<@?>\x1e<id>\x1e<desc>\x1f" marker,
 // so node lines can be told apart from graph-only lines and mapped to changes.
-const logTemplate = `"\x1f" ++ change_id.shortest(8) ++ "\x1e" ++ description.first_line() ++ "\x1f" ++ ` +
+const logTemplate = `"\x1f" ++ if(current_working_copy, "@") ++ "\x1e" ++ change_id.shortest(8) ++ "\x1e" ++ description.first_line() ++ "\x1f" ++ ` +
 	`separate(" ", change_id.shortest(8), local_bookmarks, if(conflict, label("conflict", "conflict")), ` +
 	`if(empty, label("empty", "(empty)")), if(description, description.first_line(), label("description placeholder", "(no description)")))`
 
@@ -47,14 +48,14 @@ func jj(args ...string) (string, error) {
 	return out.String(), nil
 }
 
-var marker = regexp.MustCompile("\x1f([^\x1e]*)\x1e([^\x1f]*)\x1f")
+var marker = regexp.MustCompile("\x1f(@?)\x1e([^\x1e]*)\x1e([^\x1f]*)\x1f")
 
 // parseLog splits `jj log` graph output into display lines (markers removed)
 // and the changes on them.
 func parseLog(s string) (graph []string, cs []Change) {
 	for _, line := range lines(s) {
 		if m := marker.FindStringSubmatchIndex(line); m != nil {
-			cs = append(cs, Change{ID: ansi.Strip(line[m[2]:m[3]]), Desc: line[m[4]:m[5]], Row: len(graph)})
+			cs = append(cs, Change{WorkingCopy: m[3] > m[2], ID: ansi.Strip(line[m[4]:m[5]]), Desc: line[m[6]:m[7]], Row: len(graph)})
 			line = line[:m[0]] + line[m[1]:]
 		}
 		graph = append(graph, line)

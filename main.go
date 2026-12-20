@@ -26,6 +26,7 @@ var (
 	inactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	selFocus = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15"))
 	selBlur  = lipgloss.NewStyle().Background(lipgloss.Color("236"))
+	wcStyle  = lipgloss.NewStyle().Background(lipgloss.Color("22")).Foreground(lipgloss.Color("15"))
 	errStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	bmStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	dimStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
@@ -49,6 +50,7 @@ type model struct {
 	bookmarks []Bookmark
 	graph     []string
 	changes   []Change
+	wcID      string // change ID of @, to notice when it moves
 
 	preview, previewKey string
 	scroll              int
@@ -170,6 +172,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.files, m.bookmarks, m.graph, m.changes = msg.files, msg.bookmarks, msg.graph, msg.changes
 		for p := range m.cursor {
 			m.cursor[p] = max(0, min(m.cursor[p], m.listLen(p)-1))
+		}
+		// follow @ when it moves (startup, edit, new, commit)
+		for i, c := range m.changes {
+			if c.WorkingCopy && c.ID != m.wcID {
+				m.wcID, m.cursor[pChanges] = c.ID, i
+			}
 		}
 		m.previewKey = "" // contents may have changed under the same key
 		return m, m.loadPreview()
@@ -356,18 +364,31 @@ func (m model) rows(p, w, h int) []string {
 	}
 	// cur is the highlighted line; for the graph that is the change's row
 	cur := m.cursor[p]
-	if p == pChanges && cur < len(m.changes) {
-		cur = m.changes[cur].Row
+	wcRow := -1 // the working copy's line, shaded so you can see where @ is
+	if p == pChanges {
+		if cur < len(m.changes) {
+			cur = m.changes[cur].Row
+		}
+		for _, c := range m.changes {
+			if c.WorkingCopy {
+				wcRow = c.Row
+			}
+		}
 	}
 	off := max(0, cur-h+1)
 	var out []string
 	for i, line := range rs[min(off, len(rs)):] {
 		line = ansi.Truncate(line, w, "…")
-		if i+off == cur {
-			style := selBlur
-			if p == m.focus {
-				style = selFocus
-			}
+		var style *lipgloss.Style
+		switch {
+		case i+off == cur && p == m.focus:
+			style = &selFocus
+		case i+off == wcRow:
+			style = &wcStyle
+		case i+off == cur:
+			style = &selBlur
+		}
+		if style != nil {
 			// strip inner colors so the highlight reads as one bar
 			line = style.Render(padRight(ansi.Strip(line), w))
 		}

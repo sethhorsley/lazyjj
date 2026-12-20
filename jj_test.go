@@ -3,8 +3,9 @@ package main
 import "testing"
 
 func TestParse(t *testing.T) {
-	g, cs := parseLog("@  \x1fabc\x1e\x1fabc (empty)\n│\n○  \x1fxyz\x1efix: thing\x1fxyz main fix: thing\n~\n")
-	if len(g) != 4 || len(cs) != 2 || g[0] != "@  abc (empty)" || cs[1].Row != 2 || cs[1].ID != "xyz" || cs[1].Desc != "fix: thing" {
+	g, cs := parseLog("@  \x1f@\x1eabc\x1e\x1fabc (empty)\n│\n○  \x1f\x1exyz\x1efix: thing\x1fxyz main fix: thing\n~\n")
+	if len(g) != 4 || len(cs) != 2 || g[0] != "@  abc (empty)" || !cs[0].WorkingCopy || cs[1].WorkingCopy ||
+		cs[1].Row != 2 || cs[1].ID != "xyz" || cs[1].Desc != "fix: thing" {
 		t.Fatalf("parseLog: %q %+v", g, cs)
 	}
 	fs := parseSummary("M a b.go\nA c.go\n")
