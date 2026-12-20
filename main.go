@@ -21,7 +21,7 @@ const (
 var (
 	titles   = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
 	hints    = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
-	global   = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  q: quit"
+	global   = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: command log  q: quit"
 	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	inactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	selFocus = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15"))
@@ -47,7 +47,10 @@ type filesMsg struct {
 	err   error
 }
 type previewMsg struct{ key, text string }
-type doneMsg struct{ err error }
+type doneMsg struct {
+	args []string
+	err  error
+}
 
 // item is a selectable line in the Changes panel: a change (file == -1) or
 // one of its files.
@@ -73,6 +76,9 @@ type model struct {
 	preview, previewKey string
 	scroll              int
 	status              string
+
+	cmdLog  []string // commands run from actions, oldest first
+	hideLog bool
 
 	// prompt: text input; confirm: y/n. Both run pending on accept.
 	input      textinput.Model
@@ -147,7 +153,7 @@ func load() refreshMsg {
 func run(args ...string) tea.Cmd {
 	return func() tea.Msg {
 		_, err := jj(args...)
-		return doneMsg{err}
+		return doneMsg{args, err}
 	}
 }
 
@@ -246,9 +252,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.preview = msg.text
 		}
 	case doneMsg:
+		m.cmdLog = append(m.cmdLog, active.Render("jj "+shellJoin(msg.args)))
 		if msg.err != nil {
 			m.status = msg.err.Error()
+			m.cmdLog = append(m.cmdLog, errStyle.Render("  "+strings.ReplaceAll(msg.err.Error(), "\n", "\n  ")))
 		}
+		m.cmdLog = m.cmdLog[max(0, len(m.cmdLog)-200):]
 		return m, m.refresh()
 	case tea.MouseMsg:
 		switch msg.Button {
@@ -291,6 +300,8 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k {
 	case "q", "ctrl+c":
 		return m, tea.Quit
+	case "@":
+		m.hideLog = !m.hideLog
 	case "tab", "l", "right":
 		m.focus = (m.focus + 1) % nPanels
 	case "shift+tab", "h", "left":
@@ -422,7 +433,20 @@ func (m model) View() string {
 	}
 	main := lines(m.preview)
 	main = main[min(m.scroll, max(0, len(main)-1)):]
-	right := box("Preview", main, m.w-leftW, body, false)
+	logH := 0
+	if !m.hideLog {
+		logH = min(8, body/3)
+	}
+	right := box("Preview", main, m.w-leftW, body-logH, false)
+	if logH > 0 {
+		log := m.cmdLog
+		if len(log) == 0 {
+			log = []string{dimStyle.Render("commands lazyjj runs show here")}
+		}
+		// error entries can span lines; show the newest lines that fit
+		log = lines(strings.Join(log, "\n"))
+		right = append(right, box("Command log", log[max(0, len(log)-(logH-2)):], m.w-leftW, logH, false)...)
+	}
 
 	var b strings.Builder
 	for i := range body {
@@ -512,6 +536,18 @@ func box(title string, content []string, w, h int, focused bool) []string {
 		out = append(out, st.Render("│")+padRight(line, iw)+st.Render("│"))
 	}
 	return append(out, st.Render("╰"+strings.Repeat("─", iw)+"╯"))
+}
+
+// shellJoin formats args as you would type them, quoting where needed.
+func shellJoin(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = a
+		if a == "" || strings.ContainsAny(a, " \t\"'$|&;<>()*?`\\") {
+			out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 func padRight(s string, w int) string {

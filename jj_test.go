@@ -19,6 +19,9 @@ func TestParse(t *testing.T) {
 	if len(bs) != 1 || bs[0].Target != "uskzmzok" {
 		t.Fatalf("parseBookmarks: %+v", bs)
 	}
+	if got := shellJoin([]string{"describe", "-m", "it's done", `file:"a b"`}); got != `describe -m 'it'\''s done' 'file:"a b"'` {
+		t.Fatalf("shellJoin: %s", got)
+	}
 	if got := quote(`a"b`); got != `"a\"b"` {
 		t.Fatalf("quote: %s", got)
 	}
