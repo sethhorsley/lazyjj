@@ -82,7 +82,12 @@ type model struct {
 }
 
 func main() {
-	if _, err := jj("root"); err != nil {
+	root, err := jj("root")
+	if err == nil {
+		// run every jj command from the root, so all paths are repo-relative
+		err = os.Chdir(strings.TrimSpace(root))
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "lazyjj:", err)
 		os.Exit(1)
 	}
