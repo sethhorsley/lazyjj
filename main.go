@@ -22,8 +22,11 @@ var (
 	titles   = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
 	hints    = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
 	global   = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  @: command log  q: quit"
-	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	inactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	// lazygit's default theme: green bold active border, terminal-default
+	// inactive borders, blue options bar.
+	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2")).Bold(true)
+	inactive = lipgloss.NewStyle()
+	optStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("4"))
 	selFocus = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15"))
 	selBlur  = lipgloss.NewStyle().Background(lipgloss.Color("236"))
 	wcStyle  = lipgloss.NewStyle().Background(lipgloss.Color("22")).Foreground(lipgloss.Color("15"))
@@ -465,7 +468,7 @@ func (m model) footer() string {
 	case m.status != "":
 		return errStyle.Render(ansi.Truncate(strings.ReplaceAll(m.status, "\n", " "), m.w, "…"))
 	}
-	return dimStyle.Render(ansi.Truncate(hints[m.focus]+"  │  "+global, m.w, "…"))
+	return optStyle.Render(ansi.Truncate(hints[m.focus]+"  │  "+global, m.w, "…"))
 }
 
 // rows renders panel p's list, scrolled so the cursor stays visible.
