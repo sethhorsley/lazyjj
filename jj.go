@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-// Change is one row of `jj log`.
+// Change is one node of `jj log`; Row is its line in the graph.
 type Change struct {
-	ID, Bookmarks, Desc string
-	WorkingCopy, Empty  bool
+	ID, Desc string
+	Row      int
 }
 
 // File is one row of `jj diff --summary`.
@@ -21,8 +24,11 @@ type Bookmark struct{ Name, Target string }
 
 const sep = "\x1f"
 
-const logTemplate = `change_id.shortest(8) ++ "\x1f" ++ if(current_working_copy, "@", "") ++ "\x1f" ++ ` +
-	`local_bookmarks.map(|b| b.name()).join(" ") ++ "\x1f" ++ description.first_line() ++ "\x1f" ++ if(empty, "e", "") ++ "\n"`
+// logTemplate prefixes each node with a hidden "\x1f<id>\x1e<desc>\x1f" marker,
+// so node lines can be told apart from graph-only lines and mapped to changes.
+const logTemplate = `"\x1f" ++ change_id.shortest(8) ++ "\x1e" ++ description.first_line() ++ "\x1f" ++ ` +
+	`separate(" ", change_id.shortest(8), local_bookmarks, if(conflict, label("conflict", "conflict")), ` +
+	`if(empty, label("empty", "(empty)")), if(description, description.first_line(), label("description placeholder", "(no description)")))`
 
 const bookmarkTemplate = `if(remote, "", name ++ "\x1f" ++ if(normal_target, normal_target.change_id().shortest(8), "conflict") ++ "\n")`
 
@@ -41,16 +47,19 @@ func jj(args ...string) (string, error) {
 	return out.String(), nil
 }
 
-func parseLog(s string) []Change {
-	var cs []Change
+var marker = regexp.MustCompile("\x1f([^\x1e]*)\x1e([^\x1f]*)\x1f")
+
+// parseLog splits `jj log` graph output into display lines (markers removed)
+// and the changes on them.
+func parseLog(s string) (graph []string, cs []Change) {
 	for _, line := range lines(s) {
-		f := strings.Split(line, sep)
-		if len(f) < 5 {
-			continue
+		if m := marker.FindStringSubmatchIndex(line); m != nil {
+			cs = append(cs, Change{ID: ansi.Strip(line[m[2]:m[3]]), Desc: line[m[4]:m[5]], Row: len(graph)})
+			line = line[:m[0]] + line[m[1]:]
 		}
-		cs = append(cs, Change{ID: f[0], WorkingCopy: f[1] == "@", Bookmarks: f[2], Desc: f[3], Empty: f[4] == "e"})
+		graph = append(graph, line)
 	}
-	return cs
+	return graph, cs
 }
 
 func parseSummary(s string) []File {

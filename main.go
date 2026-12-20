@@ -27,7 +27,6 @@ var (
 	selFocus = lipgloss.NewStyle().Background(lipgloss.Color("4")).Foreground(lipgloss.Color("15"))
 	selBlur  = lipgloss.NewStyle().Background(lipgloss.Color("236"))
 	errStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	idStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
 	bmStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	dimStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 )
@@ -35,6 +34,7 @@ var (
 type refreshMsg struct {
 	files     []File
 	bookmarks []Bookmark
+	graph     []string
 	changes   []Change
 	err       error
 }
@@ -47,6 +47,7 @@ type model struct {
 	cursor    [nPanels]int
 	files     []File
 	bookmarks []Bookmark
+	graph     []string
 	changes   []Change
 
 	preview, previewKey string
@@ -87,8 +88,8 @@ func refresh() tea.Msg {
 	if err != nil {
 		return refreshMsg{err: err}
 	}
-	out, err = jj("log", "--no-graph", "-T", logTemplate)
-	r.changes = parseLog(out)
+	out, err = jj("log", "--color=always", "-T", logTemplate)
+	r.graph, r.changes = parseLog(out)
 	r.err = err
 	return r
 }
@@ -166,7 +167,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
-		m.files, m.bookmarks, m.changes = msg.files, msg.bookmarks, msg.changes
+		m.files, m.bookmarks, m.graph, m.changes = msg.files, msg.bookmarks, msg.graph, msg.changes
 		for p := range m.cursor {
 			m.cursor[p] = max(0, min(m.cursor[p], m.listLen(p)-1))
 		}
@@ -351,30 +352,17 @@ func (m model) rows(p, w, h int) []string {
 			rs = append(rs, bmStyle.Render(b.Name)+" "+dimStyle.Render(b.Target))
 		}
 	case pChanges:
-		for _, c := range m.changes {
-			mark := " "
-			if c.WorkingCopy {
-				mark = "@"
-			}
-			desc := c.Desc
-			if desc == "" {
-				desc = dimStyle.Render("(no description)")
-			}
-			if c.Empty {
-				desc = dimStyle.Render("(empty) ") + desc
-			}
-			bm := ""
-			if c.Bookmarks != "" {
-				bm = bmStyle.Render(c.Bookmarks) + " "
-			}
-			rs = append(rs, mark+" "+idStyle.Render(c.ID)+" "+bm+desc)
-		}
+		rs = m.graph
 	}
+	// cur is the highlighted line; for the graph that is the change's row
 	cur := m.cursor[p]
+	if p == pChanges && cur < len(m.changes) {
+		cur = m.changes[cur].Row
+	}
 	off := max(0, cur-h+1)
-	rs = rs[min(off, len(rs)):]
-	for i := range rs {
-		line := ansi.Truncate(rs[i], w, "…")
+	var out []string
+	for i, line := range rs[min(off, len(rs)):] {
+		line = ansi.Truncate(line, w, "…")
 		if i+off == cur {
 			style := selBlur
 			if p == m.focus {
@@ -383,9 +371,9 @@ func (m model) rows(p, w, h int) []string {
 			// strip inner colors so the highlight reads as one bar
 			line = style.Render(padRight(ansi.Strip(line), w))
 		}
-		rs[i] = line
+		out = append(out, line)
 	}
-	return rs
+	return out
 }
 
 // box draws a bordered panel of exactly h lines, each w cells wide.
