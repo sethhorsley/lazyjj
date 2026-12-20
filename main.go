@@ -20,7 +20,7 @@ const (
 
 var (
 	titles   = [nPanels]string{"[1] Working copy", "[2] Bookmarks", "[3] Changes"}
-	hints    = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
+	hints    = [nPanels]string{"c: commit  d: discard file", "space: new on bookmark  d: delete", "enter: files  space: edit  n: new  d: describe  a: abandon  s: squash  b: bookmark"}
 	global   = "tab: panel  r: refresh  u: undo  f: fetch  P: push  ^d/^u: scroll diff  q: quit"
 	active   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	inactive = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
@@ -37,10 +37,21 @@ type refreshMsg struct {
 	bookmarks []Bookmark
 	graph     []string
 	changes   []Change
-	err       error
+	// changeFiles holds the file lists of expanded changes.
+	changeFiles map[string][]File
+	err         error
+}
+type filesMsg struct {
+	id    string
+	files []File
+	err   error
 }
 type previewMsg struct{ key, text string }
 type doneMsg struct{ err error }
+
+// item is a selectable line in the Changes panel: a change (file == -1) or
+// one of its files.
+type item struct{ change, file, row int }
 
 type model struct {
 	w, h      int
@@ -51,6 +62,13 @@ type model struct {
 	graph     []string
 	changes   []Change
 	wcID      string // change ID of @, to notice when it moves
+
+	// The Changes panel is the graph plus the file lists of expanded
+	// changes; items are its selectable lines, in order.
+	expanded    map[string]bool
+	changeFiles map[string][]File
+	changeRows  []string
+	items       []item
 
 	preview, previewKey string
 	scroll              int
@@ -69,16 +87,40 @@ func main() {
 		os.Exit(1)
 	}
 	ti := textinput.New()
-	m := model{focus: pChanges, input: ti}
+	m := model{focus: pChanges, input: ti, expanded: map[string]bool{}, changeFiles: map[string][]File{}}
 	if _, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func (m model) Init() tea.Cmd { return refresh }
+func (m model) Init() tea.Cmd { return m.refresh() }
 
-func refresh() tea.Msg {
+// refresh reloads every panel, including the files of expanded changes.
+func (m model) refresh() tea.Cmd {
+	var ids []string
+	for id := range m.expanded {
+		ids = append(ids, id)
+	}
+	return func() tea.Msg {
+		r := load()
+		r.changeFiles = map[string][]File{}
+		for _, id := range ids {
+			out, _ := jj("diff", "--summary", "-r", id) // gone after abandon: shows empty
+			r.changeFiles[id] = parseSummary(out)
+		}
+		return r
+	}
+}
+
+func loadFiles(id string) tea.Cmd {
+	return func() tea.Msg {
+		out, err := jj("diff", "--summary", "-r", id)
+		return filesMsg{id, parseSummary(out), err}
+	}
+}
+
+func load() refreshMsg {
 	var r refreshMsg
 	out, err := jj("diff", "--summary", "-r", "@")
 	r.files = parseSummary(out)
@@ -117,8 +159,13 @@ func (m model) previewArgs() []string {
 			return []string{"log", "--color=always", "-n", "50", "-r", "::" + quote(m.bookmarks[i].Name)}
 		}
 	case pChanges:
-		if i < len(m.changes) {
-			return []string{"show", "--color=always", "-r", m.changes[i].ID}
+		if i < len(m.items) {
+			it := m.items[i]
+			c := m.changes[it.change]
+			if it.file >= 0 {
+				return []string{"diff", "--color=always", "-r", c.ID, "file:" + quote(m.changeFiles[c.ID][it.file].Path)}
+			}
+			return []string{"show", "--color=always", "-r", c.ID}
 		}
 	}
 	return nil
@@ -145,7 +192,7 @@ func (m *model) loadPreview() tea.Cmd {
 }
 
 func (m model) listLen(p int) int {
-	return [nPanels]int{len(m.files), len(m.bookmarks), len(m.changes)}[p]
+	return [nPanels]int{len(m.files), len(m.bookmarks), len(m.items)}[p]
 }
 
 func (m *model) ask(prompt, initial string, f func(string) tea.Cmd) {
@@ -169,17 +216,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
-		m.files, m.bookmarks, m.graph, m.changes = msg.files, msg.bookmarks, msg.graph, msg.changes
+		m.files, m.bookmarks, m.graph, m.changes, m.changeFiles = msg.files, msg.bookmarks, msg.graph, msg.changes, msg.changeFiles
+		m.rebuild()
 		for p := range m.cursor {
 			m.cursor[p] = max(0, min(m.cursor[p], m.listLen(p)-1))
 		}
 		// follow @ when it moves (startup, edit, new, commit)
-		for i, c := range m.changes {
-			if c.WorkingCopy && c.ID != m.wcID {
+		for i, it := range m.items {
+			if c := m.changes[it.change]; it.file < 0 && c.WorkingCopy && c.ID != m.wcID {
 				m.wcID, m.cursor[pChanges] = c.ID, i
 			}
 		}
 		m.previewKey = "" // contents may have changed under the same key
+		return m, m.loadPreview()
+	case filesMsg:
+		if msg.err != nil {
+			m.status = msg.err.Error()
+		}
+		m.changeFiles[msg.id] = msg.files
+		m.rebuild()
 		return m, m.loadPreview()
 	case previewMsg:
 		if msg.key == m.previewKey {
@@ -189,7 +244,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.status = msg.err.Error()
 		}
-		return m, refresh
+		return m, m.refresh()
 	case tea.MouseMsg:
 		switch msg.Button {
 		case tea.MouseButtonWheelDown:
@@ -246,7 +301,7 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+u":
 		m.scroll = max(0, m.scroll-m.h/2)
 	case "r":
-		return m, refresh
+		return m, m.refresh()
 	case "u":
 		return m, run("undo")
 	case "f":
@@ -256,7 +311,8 @@ func (m model) key(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status = "pushing…"
 		return m, run("git", "push")
 	default:
-		return m, m.panelKey(k)
+		cmd := m.panelKey(k)
+		return m, tea.Batch(cmd, m.loadPreview())
 	}
 	return m, m.loadPreview()
 }
@@ -289,9 +345,23 @@ func (m *model) panelKey(k string) tea.Cmd {
 			m.confirm("Delete bookmark "+b.Name+"?", run("bookmark", "delete", b.Name))
 		}
 	case pChanges:
-		c := m.changes[i]
+		it := m.items[i]
+		c := m.changes[it.change]
 		switch k {
-		case " ", "e", "enter":
+		case "enter":
+			if !m.expanded[c.ID] {
+				m.expanded[c.ID] = true
+				return loadFiles(c.ID)
+			}
+			delete(m.expanded, c.ID)
+			m.rebuild()
+			for j, other := range m.items {
+				if other.change == it.change {
+					m.cursor[pChanges] = j // back to the change's own line
+					break
+				}
+			}
+		case " ", "e":
 			return run("edit", c.ID)
 		case "n":
 			return run("new", c.ID)
@@ -306,6 +376,28 @@ func (m *model) panelKey(k string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// rebuild lays out the Changes panel: graph lines, with the files of each
+// expanded change inserted under its node.
+func (m *model) rebuild() {
+	m.changeRows, m.items = nil, nil
+	next := 0
+	for r, line := range m.graph {
+		m.changeRows = append(m.changeRows, line)
+		if next >= len(m.changes) || m.changes[next].Row != r {
+			continue
+		}
+		c := m.changes[next]
+		m.items = append(m.items, item{next, -1, len(m.changeRows) - 1})
+		if m.expanded[c.ID] {
+			for fi, f := range m.changeFiles[c.ID] {
+				m.changeRows = append(m.changeRows, dimStyle.Render(c.Prefix)+"  "+bmStyle.Render(f.Status)+" "+f.Path)
+				m.items = append(m.items, item{next, fi, len(m.changeRows) - 1})
+			}
+		}
+		next++
+	}
 }
 
 // ---- view ----
@@ -360,18 +452,18 @@ func (m model) rows(p, w, h int) []string {
 			rs = append(rs, bmStyle.Render(b.Name)+" "+dimStyle.Render(b.Target))
 		}
 	case pChanges:
-		rs = m.graph
+		rs = m.changeRows
 	}
 	// cur is the highlighted line; for the graph that is the change's row
 	cur := m.cursor[p]
 	wcRow := -1 // the working copy's line, shaded so you can see where @ is
 	if p == pChanges {
-		if cur < len(m.changes) {
-			cur = m.changes[cur].Row
+		if cur < len(m.items) {
+			cur = m.items[cur].row
 		}
-		for _, c := range m.changes {
-			if c.WorkingCopy {
-				wcRow = c.Row
+		for _, it := range m.items {
+			if it.file < 0 && m.changes[it.change].WorkingCopy {
+				wcRow = it.row
 			}
 		}
 	}

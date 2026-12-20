@@ -15,6 +15,9 @@ type Change struct {
 	ID, Desc    string
 	Row         int
 	WorkingCopy bool
+	// Prefix is the graph to draw before lines under this node (its file
+	// list), e.g. "│ │  " for a node drawn as "@ │  ".
+	Prefix string
 }
 
 // File is one row of `jj diff --summary`.
@@ -55,12 +58,24 @@ var marker = regexp.MustCompile("\x1f(@?)\x1e([^\x1e]*)\x1e([^\x1f]*)\x1f")
 func parseLog(s string) (graph []string, cs []Change) {
 	for _, line := range lines(s) {
 		if m := marker.FindStringSubmatchIndex(line); m != nil {
-			cs = append(cs, Change{WorkingCopy: m[3] > m[2], ID: ansi.Strip(line[m[4]:m[5]]), Desc: line[m[6]:m[7]], Row: len(graph)})
+			cs = append(cs, Change{WorkingCopy: m[3] > m[2], ID: ansi.Strip(line[m[4]:m[5]]), Desc: line[m[6]:m[7]],
+				Row: len(graph), Prefix: continuation(ansi.Strip(line[:m[0]]))})
 			line = line[:m[0]] + line[m[1]:]
 		}
 		graph = append(graph, line)
 	}
 	return graph, cs
+}
+
+// continuation turns a node line's graph prefix into the prefix for lines
+// hanging under it: the node symbol becomes an edge, other edges carry on.
+func continuation(prefix string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '│' {
+			return r
+		}
+		return '│'
+	}, prefix)
 }
 
 func parseSummary(s string) []File {
